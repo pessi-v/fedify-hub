@@ -45,6 +45,8 @@ export type HubOptions = {
   origin: string;
   /** Lets the hub talk to servers on private addresses (only for tests and development). */
   allowPrivateAddress?: boolean;
+  /** Like Mastodon's secure mode: only answer signed requests for actors (used in tests). */
+  authorizedFetch?: boolean;
   kv?: KvStore;
   queue?: MessageQueue;
   webhookQueue?: MessageQueue;
@@ -90,7 +92,8 @@ export function createHub(opts: HubOptions): Hub {
     .setKeyPairsDispatcher(async (_ctx, identifier) => {
       const account = await store.account(identifier);
       return account ? importKeyPairs(account.key_pairs) : [];
-    });
+    })
+    .authorize(async (ctx) => !opts.authorizedFetch || (await ctx.getSignedKey()) !== null);
 
   async function buildActor(ctx: Context<void>, account: Account): Promise<Actor> {
     const handle = account.handle;
@@ -184,7 +187,10 @@ export function createHub(opts: HubOptions): Hub {
       const target = ctx.parseUri(follow.objectId);
       if (target?.type !== "actor") return;
       const account = await store.account(target.identifier);
-      const follower = await follow.getActor(ctx);
+      const follower = await follow.getActor({
+        documentLoader: account ? await ctx.getDocumentLoader({ identifier: account.handle }) : ctx.documentLoader,
+        contextLoader: ctx.contextLoader,
+      });
       if (!account || !follower?.id || !follower.inboxId) return;
       await store.addFollower(account.id, {
         actor_url: follower.id.href,
@@ -218,6 +224,12 @@ export function createHub(opts: HubOptions): Hub {
     .on(Accept, async (ctx, accept) => settle(ctx, accept, "accepted"))
     .on(Reject, async (ctx, reject) => settle(ctx, reject, "rejected"))
     .on(Activity, async (ctx, activity) => forward(ctx, activity))
+    // servers in secure mode only answer signed fetches, including for the
+    // senders' keys: the shared inbox signs them with the oldest account's key
+    .setSharedKeyDispatcher(async () => {
+      const handle = await store.firstHandle();
+      return handle ? { identifier: handle } : null;
+    })
     .onError((_ctx, error) => console.error("[inbox]", error));
 
   async function settle(ctx: InboxContext<void>, activity: Accept | Reject, state: "accepted" | "rejected") {

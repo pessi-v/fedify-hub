@@ -33,13 +33,21 @@ async function freshDatabase(name: string): Promise<Sql> {
   return sql;
 }
 
-async function side(port: number, db: string, appName: string, handle: string, webhook: string | null): Promise<Side> {
+async function side(
+  port: number,
+  db: string,
+  appName: string,
+  handle: string,
+  webhook: string | null,
+  authorizedFetch = false,
+): Promise<Side> {
   const sql = await freshDatabase(db);
   const base = `http://localhost:${port}`;
   const hub = createHub({
     sql,
     origin: base,
     allowPrivateAddress: true,
+    authorizedFetch,
     kv: new MemoryKvStore(),
     queue: new InProcessMessageQueue(),
     webhookQueue: new InProcessMessageQueue(),
@@ -84,7 +92,8 @@ beforeAll(async () => {
     },
   });
   a = await side(PORT_A, "fedify_hub_test_a", "laminaria", "laminaria", null);
-  b = await side(PORT_B, "fedify_hub_test_b", "receiver", "alice", `http://localhost:${PORT_HOOK}/hook`);
+  // B is in secure mode, like many Mastodon servers: A must sign its fetches
+  b = await side(PORT_B, "fedify_hub_test_b", "receiver", "alice", `http://localhost:${PORT_HOOK}/hook`, true);
 });
 
 afterAll(async () => {
@@ -155,6 +164,13 @@ describe("the internal API", () => {
     });
     expect(res.status).toBe(422);
     expect(((await res.json()) as any).unresolved).toHaveLength(1);
+  });
+});
+
+describe("secure mode", () => {
+  test("a server in secure mode refuses unsigned fetches of its actors", async () => {
+    const res = await fetch(ALICE, { headers: { accept: "application/activity+json" } });
+    expect(res.status).toBe(401);
   });
 });
 

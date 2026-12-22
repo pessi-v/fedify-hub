@@ -178,6 +178,12 @@ export class Store {
       FROM accounts ac JOIN apps a ON a.id = ac.app_id ORDER BY ac.handle`;
   }
 
+  /** The oldest account: its key signs the shared inbox's fetches. */
+  async firstHandle(): Promise<string | null> {
+    const [row] = await this.sql<{ handle: string }[]>`SELECT handle FROM accounts ORDER BY id LIMIT 1`;
+    return row?.handle ?? null;
+  }
+
   async accountCount(): Promise<number> {
     const [row] = await this.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM accounts`;
     return row!.n;

@@ -1,4 +1,4 @@
-import type { Context } from "@fedify/fedify";
+import type { Context, DocumentLoader } from "@fedify/fedify";
 import {
   Announce,
   Delete,
@@ -144,7 +144,20 @@ async function updateProfile(hub: Hub, account: Account, b: Record<string, unkno
 type Resolved = { input: string; actor: Actor; handle: string };
 
 /** Looks up handles (@user@server, user@server) and actor URLs. */
-async function resolveActors(ctx: Context<void>, inputs: unknown): Promise<{ found: Resolved[]; missing: string[] }> {
+/**
+ * A document loader that signs its requests with the account's key: servers in
+ * Mastodon's secure mode (authorized fetch) refuse unsigned ones.
+ */
+function loaderFor(ctx: Context<void>, account: Account): Promise<DocumentLoader> {
+  return ctx.getDocumentLoader({ identifier: account.handle });
+}
+
+async function resolveActors(
+  ctx: Context<void>,
+  account: Account,
+  inputs: unknown,
+): Promise<{ found: Resolved[]; missing: string[] }> {
+  const documentLoader = await loaderFor(ctx, account);
   if (!Array.isArray(inputs) || inputs.length === 0) throw new InputError("Give the recipients as a non-empty list");
   if (inputs.length > 100) throw new InputError("At most 100 recipients");
   const found: Resolved[] = [];
@@ -152,7 +165,7 @@ async function resolveActors(ctx: Context<void>, inputs: unknown): Promise<{ fou
   for (const raw of inputs) {
     const input = String(raw).trim();
     const query = /^https?:\/\//.test(input) ? input : input.replace(/^@?/, "@");
-    const object = await ctx.lookupObject(query).catch(() => null);
+    const object = await ctx.lookupObject(query, { documentLoader }).catch(() => null);
     if (object && isActor(object) && object.id && !found.some((f) => f.actor.id!.href === object.id!.href)) {
       found.push({ input, actor: object, handle: await getActorHandle(object).catch(() => input) });
     } else if (!object || !isActor(object)) {
@@ -165,7 +178,7 @@ async function resolveActors(ctx: Context<void>, inputs: unknown): Promise<{ fou
 /** A direct message: a Note addressed and mentioning only its recipients. */
 async function sendMessage(hub: Hub, account: Account, b: Record<string, unknown>) {
   const ctx = hub.context();
-  const { found, missing } = await resolveActors(ctx, b.to);
+  const { found, missing } = await resolveActors(ctx, account, b.to);
   if (found.length === 0) return json({ error: "None of the recipients could be found", unresolved: missing }, 422);
   const { type, data } = parseObjectData({ ...b, type: "Note" });
   const mentions = found.map((r) => ({ href: r.actor.id!.href, url: r.actor.url?.href ?? null, name: r.handle }));
@@ -202,7 +215,7 @@ async function publish(hub: Hub, account: Account, b: Record<string, unknown>) {
   const visibility = (b.visibility ?? "public") as StoredObject["visibility"];
   if (!VISIBILITIES.includes(visibility as never)) throw new InputError("visibility must be public, unlisted or followers");
   const { type, data } = parseObjectData(b);
-  const mentioned = b.mention ? (await resolveActors(ctx, b.mention)).found : [];
+  const mentioned = b.mention ? (await resolveActors(ctx, account, b.mention)).found : [];
   if (mentioned.length) {
     data.mentions = mentioned.map((r) => ({ href: r.actor.id!.href, name: r.handle }));
   }
@@ -266,8 +279,9 @@ async function deliverToAudience(ctx: Context<void>, account: Account, o: Stored
   }
   if (o.recipients.length) {
     const actors: Actor[] = [];
+    const documentLoader = await loaderFor(ctx, account);
     for (const r of o.recipients) {
-      const a = await ctx.lookupObject(r).catch(() => null);
+      const a = await ctx.lookupObject(r, { documentLoader }).catch(() => null);
       if (a && isActor(a)) actors.push(a);
     }
     if (actors.length) await ctx.sendActivity({ identifier: account.handle }, actors, activity);
@@ -287,10 +301,11 @@ async function announce(hub: Hub, account: Account, b: Record<string, unknown>) 
   });
   await ctx.sendActivity({ identifier: account.handle }, "followers", activity, { preferSharedInbox: true });
   // tell the author too, so the boost shows up for them
-  const original = await ctx.lookupObject(target).catch(() => null);
+  const documentLoader = await loaderFor(ctx, account);
+  const original = await ctx.lookupObject(target, { documentLoader }).catch(() => null);
   const author = original && "attributionId" in original ? (original.attributionId as URL | null) : null;
   if (author) {
-    const actor = await ctx.lookupObject(author).catch(() => null);
+    const actor = await ctx.lookupObject(author, { documentLoader }).catch(() => null);
     if (actor && isActor(actor)) await ctx.sendActivity({ identifier: account.handle }, actor, activity);
   }
   return json({ announced: target.href, id: activity.id!.href }, 202);
@@ -298,7 +313,7 @@ async function announce(hub: Hub, account: Account, b: Record<string, unknown>) 
 
 async function follow(hub: Hub, account: Account, b: Record<string, unknown>) {
   const ctx = hub.context();
-  const [target] = (await resolveActors(ctx, [b.target])).found;
+  const [target] = (await resolveActors(ctx, account, [b.target])).found;
   if (!target) return json({ error: "That account could not be found" }, 422);
   const id = new URL(`#follows/${crypto.randomUUID()}`, ctx.getActorUri(account.handle));
   await hub.store.addFollowing(account.id, target.actor.id!.href, id.href);
@@ -312,7 +327,7 @@ async function follow(hub: Hub, account: Account, b: Record<string, unknown>) {
 
 async function unfollow(hub: Hub, account: Account, b: Record<string, unknown>) {
   const ctx = hub.context();
-  const [target] = (await resolveActors(ctx, [b.target])).found;
+  const [target] = (await resolveActors(ctx, account, [b.target])).found;
   if (!target) return json({ error: "That account could not be found" }, 422);
   const existing = await hub.store.following(account.id, target.actor.id!.href);
   if (!existing) return json({ error: "Not following that account" }, 404);
