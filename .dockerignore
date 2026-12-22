@@ -1,0 +1,6 @@
+.git
+.kamal
+node_modules
+test
+config/deploy*.yml
+*.md

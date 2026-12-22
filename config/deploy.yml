@@ -1,0 +1,62 @@
+# Kamal deployment for fedify-hub: `kamal setup` the first time, then `kamal deploy`.
+#
+# Public federation traffic for gengib.re reaches the hub like this:
+#   Cloudflare -> cloudflared on x270 (path rule for /ap/, /.well-known/webfinger,
+#   /.well-known/nodeinfo, /nodeinfo/) -> kamal-proxy, with the Host header
+#   rewritten to fedify-hub.internal -> this service.
+# The apps call /internal/ the same way, at http://kamal-proxy with that Host.
+service: fedify-hub
+
+image: pessiv/fedify-hub
+
+servers:
+  web:
+    - x270
+
+ssh:
+  user: pes
+
+proxy:
+  ssl: false
+  host: fedify-hub.internal
+  app_port: 3000
+  healthcheck:
+    path: /internal/health
+
+registry:
+  server: docker.io
+  username: pessiv
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+env:
+  secret:
+    - POSTGRES_PASSWORD
+  clear:
+    ORIGIN: https://gengib.re
+    DB_HOST: fedify-hub-db
+    DB_USER: fedify_hub
+    DB_NAME: fedify_hub_production
+
+aliases:
+  cli: app exec --reuse "bun src/cli.ts"
+  shell: app exec --interactive --reuse "sh"
+  logs: app logs -f
+  psql: accessory exec db --interactive --reuse "psql -U fedify_hub fedify_hub_production"
+
+builder:
+  arch: amd64
+
+accessories:
+  db:
+    image: postgres:18
+    host: x270
+    port: "127.0.0.1:5436:5432"
+    env:
+      secret:
+        - POSTGRES_PASSWORD
+      clear:
+        POSTGRES_USER: fedify_hub
+        POSTGRES_DB: fedify_hub_production
+    volumes:
+      - fedify-hub-db-data:/var/lib/postgresql

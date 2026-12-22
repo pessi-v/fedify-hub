@@ -1,0 +1,25 @@
+{
+  "name": "fedify-hub",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@fedify/testing": "2.4.7",
+    "@types/bun": "latest",
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "@fedify/fedify": "2.4.7",
+    "@fedify/postgres": "2.4.7",
+    "@fedify/vocab": "2.4.7",
+    "postgres": "^3.4.7",
+    "temporal-polyfill": "^1.0.9"
+  },
+  "version": "0.1.0",
+  "scripts": {
+    "start": "bun run src/server.ts",
+    "dev": "ORIGIN=http://localhost:3000 ALLOW_PRIVATE_ADDRESS=1 bun --watch run src/server.ts",
+    "cli": "bun run src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p ."
+  }
+}
